@@ -1,8 +1,14 @@
 use regex::Regex;
 use std::{collections::HashMap, sync::OnceLock};
 
-/// Templates with simple bodies can stay inline in the Markdown placeholder
-/// instead of taking an entry in the saved-template map.
+/// Fallback whitelist for Rust callers and for pages saved before the
+/// whitelist was stored with the page.
+///
+/// **This is not the app's editable default.** The web UI uses the list in
+/// `apps/web/src/whitelist.ts` and passes it to
+/// `StubbedPage::from_wikitext_with_whitelist`. Edit that file to change what
+/// the app starts with; keep this list only for non-UI callers and old saved
+/// pages that predate the stored whitelist.
 pub const TEMPLATE_WHITELIST: &[&str] = &[
     "big",
     "lang",
@@ -326,6 +332,7 @@ mod tests {
             stubbed: stub_title(wikitext),
             template: HashMap::new(),
             references: HashMap::new(),
+            template_whitelist: Vec::new(),
         };
 
         assert_eq!(page.stubbed, "Before\n## test\n### abc\n#### def\nAfter");

@@ -1,7 +1,7 @@
 use mwapi::Client;
 
 use crate::error::Result;
-use crate::markdown::StubbedPage;
+use crate::markdown::{StubbedPage, TEMPLATE_WHITELIST};
 use crate::wiki::client::wikipedia_client;
 use crate::wiki::fetcher::RawFetcher;
 
@@ -24,10 +24,26 @@ impl StubbedPageFetcher {
         }
     }
 
-    /// Fetches `page` and converts its wikitext to a stubbed Markdown page.
+    /// Fetches `page` and converts its wikitext to a stubbed Markdown page
+    /// using the fallback [`TEMPLATE_WHITELIST`]. The web UI uses
+    /// [`Self::get_stubbed_page_with_whitelist`] with its editable list.
     pub async fn get_stubbed_page(&self, page: &str) -> Result<StubbedPage> {
+        self.get_stubbed_page_with_whitelist(page, TEMPLATE_WHITELIST)
+            .await
+    }
+
+    /// Fetches `page` and converts its wikitext to a stubbed Markdown page
+    /// using a custom template whitelist.
+    pub async fn get_stubbed_page_with_whitelist(
+        &self,
+        page: &str,
+        whitelist: &[&str],
+    ) -> Result<StubbedPage> {
         let wikitext = self.raw_fetcher.fetch_wikitext(page).await?;
-        Ok(StubbedPage::from(wikitext.as_str()))
+        Ok(StubbedPage::from_wikitext_with_whitelist(
+            wikitext.as_str(),
+            whitelist,
+        ))
     }
 }
 

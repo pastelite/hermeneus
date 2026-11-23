@@ -6,6 +6,7 @@ import {
   restub_page,
 } from "../../pkg/wiki_translate_client.js";
 import { buildPrompt, DEFAULT_PROMPT } from "../prompt.ts";
+import { DEFAULT_TEMPLATE_WHITELIST } from "../whitelist.ts";
 
 type LinkTableRow = {
   title: string;
@@ -20,6 +21,7 @@ let restubbedText = ref("");
 let copyStatus = ref("");
 let linkTableRows = ref<LinkTableRow[]>([]);
 let promptTemplate = ref(DEFAULT_PROMPT);
+let whitelistText = ref(DEFAULT_TEMPLATE_WHITELIST);
 
 let placeholder = computed(() => {
   return "paste translated markdown here";
@@ -49,6 +51,8 @@ onMounted(() => {
   title.value = localStorage.getItem("title") || "";
   promptTemplate.value =
     localStorage.getItem("promptTemplate") || DEFAULT_PROMPT;
+  whitelistText.value =
+    localStorage.getItem("templateWhitelist") ?? DEFAULT_TEMPLATE_WHITELIST;
   const savedData = localStorage.getItem("rewrappedData");
   if (savedData) {
     try {
@@ -79,8 +83,12 @@ watch(promptTemplate, () => {
   localStorage.setItem("promptTemplate", promptTemplate.value);
 });
 
+watch(whitelistText, () => {
+  localStorage.setItem("templateWhitelist", whitelistText.value);
+});
+
 function translate_page() {
-  fetch_stubbed_page("en", title.value).then((result) => {
+  fetch_stubbed_page("en", title.value, whitelistText.value).then((result) => {
     let parsed = JSON.parse(result);
     originalMarkdownText.value = parsed.stubbed;
     markdownText.value = "";
@@ -91,6 +99,7 @@ function translate_page() {
       template: parsed.template,
       references: parsed.references,
       links: linkTableRows.value,
+      template_whitelist: parsed.template_whitelist,
     };
     localStorage.setItem("rewrappedData", JSON.stringify(rewrappedData));
 
@@ -140,6 +149,11 @@ async function copyPromptWithPage() {
 function resetPrompt() {
   promptTemplate.value = DEFAULT_PROMPT;
   copyStatus.value = "Prompt reset to the default.";
+}
+
+function resetWhitelist() {
+  whitelistText.value = DEFAULT_TEMPLATE_WHITELIST;
+  copyStatus.value = "Template whitelist reset to the default.";
 }
 
 function rewrap() {
@@ -233,6 +247,20 @@ async function restubAndCopy() {
     </button>
     <p aria-live="polite">{{ copyStatus }}</p>
   </section>
+  <section class="whitelist-editor">
+    <h2>Template Whitelist</h2>
+    <p>
+      Templates listed here stay inline in the Markdown output when you fetch a
+      page. One pattern per line; <code>*</code> matches any suffix.
+    </p>
+    <textarea
+      v-model="whitelistText"
+      class="whitelist-input"
+      rows="9"
+      spellcheck="false"
+    ></textarea>
+    <button @click="resetWhitelist">Reset to default whitelist</button>
+  </section>
 </template>
 
 <style scoped>
@@ -285,7 +313,8 @@ async function restubAndCopy() {
 
 .markdown-input,
 .prompt-input,
-.restub-input {
+.restub-input,
+.whitelist-input {
   box-sizing: border-box;
   display: block;
   width: min(100%, 900px);
@@ -299,6 +328,11 @@ async function restubAndCopy() {
 
 .prompt-input {
   min-height: 240px;
+  font-family: monospace;
+}
+
+.whitelist-input {
+  min-height: 160px;
   font-family: monospace;
 }
 </style>

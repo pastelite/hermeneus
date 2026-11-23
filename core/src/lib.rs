@@ -38,11 +38,15 @@ async fn fetch_page_response(lang: &str, page: &str) -> std::result::Result<Stri
 }
 
 /// Fetches a stubbed page and its glossary link table as JSON.
-async fn fetch_stubbed_page_json(lang: &str, page: &str) -> std::result::Result<String, String> {
+async fn fetch_stubbed_page_json(
+    lang: &str,
+    page: &str,
+    whitelist: &[&str],
+) -> std::result::Result<String, String> {
     let stubbed_page = StubbedPageFetcher::new(lang)
         .await
         .map_err(|error| error.to_string())?
-        .get_stubbed_page(page)
+        .get_stubbed_page_with_whitelist(page, whitelist)
         .await
         .map_err(|error| error.to_string())?;
     let links = LinkTableFetcher::new(lang)
@@ -78,9 +82,20 @@ pub async fn fetch_page(lang: &str, page: &str) -> std::result::Result<String, S
     fetch_page_response(lang, page).await
 }
 
+/// Fetches a stubbed page using the fallback core whitelist. The web UI uses
+/// [`fetch_stubbed_page_with_whitelist`] with its editable list.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_stubbed_page(lang: &str, page: &str) -> std::result::Result<String, String> {
-    fetch_stubbed_page_json(lang, page).await
+    fetch_stubbed_page_json(lang, page, markdown::TEMPLATE_WHITELIST).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn fetch_stubbed_page_with_whitelist(
+    lang: &str,
+    page: &str,
+    whitelist: &[&str],
+) -> std::result::Result<String, String> {
+    fetch_stubbed_page_json(lang, page, whitelist).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]

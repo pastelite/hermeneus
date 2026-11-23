@@ -23,11 +23,30 @@ pub async fn fetch_page(lang: &str, page: &str) -> Result<String, JsValue> {
 }
 
 /// Fetches a stubbed page and its glossary link table as JSON.
+///
+/// `whitelist` is a newline-separated list of template name patterns that
+/// should stay inline in the Markdown output.
 #[wasm_bindgen]
-pub async fn fetch_stubbed_page(lang: &str, page: &str) -> Result<String, JsValue> {
-    fetch_stubbed_page_json(lang, page)
+pub async fn fetch_stubbed_page(
+    lang: &str,
+    page: &str,
+    whitelist: &str,
+) -> Result<String, JsValue> {
+    let whitelist = parse_template_whitelist(whitelist);
+    let whitelist: Vec<&str> = whitelist.iter().map(String::as_str).collect();
+    fetch_stubbed_page_json(lang, page, &whitelist)
         .await
         .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Splits a newline-separated template whitelist into individual patterns.
+/// Blank lines are ignored, and each line is trimmed.
+fn parse_template_whitelist(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Restores a stubbed page's JSON back to MediaWiki wikitext.

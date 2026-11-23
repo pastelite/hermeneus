@@ -5,6 +5,16 @@ use super::restub::{restub_links, restub_references, restub_title};
 use super::stub::{stub_links, stub_ref, stub_title, TEMPLATE_WHITELIST};
 use super::template_new::{restub_template_with_whitelist_xml, stub_template_with_whitelist_xml};
 
+/// Fallback value for [`StubbedPage::template_whitelist`] when loading pages
+/// saved before the whitelist was stored in the page data. New pages store the
+/// exact whitelist they were stubbed with.
+fn default_template_whitelist() -> Vec<String> {
+    TEMPLATE_WHITELIST
+        .iter()
+        .map(|pattern| (*pattern).to_string())
+        .collect()
+}
+
 /// A page whose wikitext has been converted to Markdown-like text with
 /// placeholder tokens for templates and references.
 #[derive(Debug, Serialize, Deserialize)]
@@ -15,12 +25,23 @@ pub struct StubbedPage {
     pub template: HashMap<String, String>,
     /// Saved references keyed by their footnote label.
     pub references: HashMap<String, String>,
+    /// Template name patterns that stay inline instead of being saved.
+    #[serde(default = "default_template_whitelist")]
+    pub template_whitelist: Vec<String>,
 }
 
 impl StubbedPage {
-    /// Converts `wikitext` to Markdown and collects the templates and
-    /// references that were replaced with tokens.
+    /// Converts `wikitext` to Markdown using the fallback
+    /// [`TEMPLATE_WHITELIST`] and collects the templates and references that
+    /// were replaced with tokens. The web UI uses
+    /// [`Self::from_wikitext_with_whitelist`] with its editable list instead.
     pub fn from_wikitext(wikitext: &str) -> Self {
+        Self::from_wikitext_with_whitelist(wikitext, TEMPLATE_WHITELIST)
+    }
+
+    /// Converts `wikitext` to Markdown using a custom template whitelist and
+    /// collects the templates and references that were replaced with tokens.
+    pub fn from_wikitext_with_whitelist(wikitext: &str, whitelist: &[&str]) -> Self {
         // Refs and links are stubbed before templates so their placeholder
         // tokens end up inside the template XML (and get restored again after
         // the templates do). Links like `[label](<Target (disambiguation)>)`
@@ -29,13 +50,16 @@ impl StubbedPage {
         let (reference_wikitext, references) = stub_ref(wikitext);
         let link_wikitext = stub_links(&reference_wikitext);
         let title_wikitext = stub_title(&link_wikitext);
-        let (stubbed, template) =
-            stub_template_with_whitelist_xml(&title_wikitext, TEMPLATE_WHITELIST);
+        let (stubbed, template) = stub_template_with_whitelist_xml(&title_wikitext, whitelist);
 
         Self {
             stubbed,
             template,
             references,
+            template_whitelist: whitelist
+                .iter()
+                .map(|pattern| (*pattern).to_string())
+                .collect(),
         }
     }
 
@@ -54,9 +78,15 @@ impl StubbedPage {
         // Do the templates first. Restoring refs and links afterwards turns
         // their placeholder tokens back into wikitext. Top-level text was not
         // escaped, so restub also puts stray `<...>` from markdown links back
-        // exactly as it found them.
+        // exactly as it found them. Use the whitelist that was active when the
+        // page was stubbed so inline templates are restored consistently.
+        let whitelist: Vec<&str> = self
+            .template_whitelist
+            .iter()
+            .map(String::as_str)
+            .collect();
         let wikitext =
-            restub_template_with_whitelist_xml(&self.stubbed, &self.template, TEMPLATE_WHITELIST);
+            restub_template_with_whitelist_xml(&self.stubbed, &self.template, &whitelist);
         let wikitext = restub_references(&wikitext, &self.references);
         let wikitext = restub_links(&wikitext);
         restub_title(&wikitext)
@@ -105,6 +135,17 @@ mod tests {
     }
 
     #[test]
+    fn custom_whitelist_keeps_matching_templates_inline_and_round_trips() {
+        let wikitext = "{{Custom|name=Example}} {{Other|name=Saved}}";
+        let page = StubbedPage::from_wikitext_with_whitelist(wikitext, &["custom"]);
+
+        assert!(page.stubbed.contains("<Custom name=\"Example\"/>"));
+        assert!(page.stubbed.contains("<template-s name=\"Other#1\"/>"));
+        assert_eq!(page.template_whitelist, vec!["custom".to_string()]);
+        assert_eq!(page.restub(), wikitext);
+    }
+
+    #[test]
     fn from_wikitext_keeps_angle_bracket_links_readable_inside_template_params() {
         let wikitext = "{{small|[[abc (link)]]}}";
         let page = StubbedPage::from(wikitext);
@@ -126,14 +167,16 @@ mod tests {
                 "Infobox|name=Example".to_string(),
             )]),
             references: HashMap::from([("source".to_string(), "Citation".to_string())]),
+            template_whitelist: vec!["small".to_string()],
         };
 
         let serialized = page.to_json().unwrap();
         let value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
 
-        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert_eq!(value.as_object().unwrap().len(), 4);
         assert_eq!(value["template"]["Infobox#1"], "Infobox|name=Example");
         assert_eq!(value["references"]["source"], "Citation");
+        assert_eq!(value["template_whitelist"][0], "small");
     }
 
     #[test]
@@ -145,6 +188,7 @@ mod tests {
                 "Infobox|name=Example".to_string(),
             )]),
             references: HashMap::from([("source".to_string(), "Citation".to_string())]),
+            template_whitelist: vec!["small".to_string()],
         };
 
         let restored = StubbedPage::from_json(&page.to_json().unwrap()).unwrap();
@@ -152,6 +196,7 @@ mod tests {
         assert_eq!(restored.stubbed, page.stubbed);
         assert_eq!(restored.template, page.template);
         assert_eq!(restored.references, page.references);
+        assert_eq!(restored.template_whitelist, page.template_whitelist);
         assert_eq!(restored.restub(), page.restub());
     }
 
@@ -168,6 +213,7 @@ mod tests {
                 ("source".to_string(), "Citation".to_string()),
                 ("2".to_string(), "Unnamed citation".to_string()),
             ]),
+            template_whitelist: Vec::new(),
         };
 
         assert_eq!(
@@ -182,6 +228,7 @@ mod tests {
             stubbed: "[โดเมน](<โดเมน (ชีววิทยา)>)".to_string(),
             template: HashMap::new(),
             references: HashMap::new(),
+            template_whitelist: Vec::new(),
         };
 
         assert_eq!(page.restub(), "[[โดเมน (ชีววิทยา)|โดเมน]]");
@@ -193,6 +240,7 @@ mod tests {
             stubbed: "[^source] and [^source]".to_string(),
             template: HashMap::new(),
             references: HashMap::from([("source".to_string(), "Citation".to_string())]),
+            template_whitelist: Vec::new(),
         };
 
         assert_eq!(
