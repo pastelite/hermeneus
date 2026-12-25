@@ -1,3 +1,4 @@
+mod pipelines;
 mod restub;
 mod stub;
 mod stubbed_page;

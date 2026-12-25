@@ -90,6 +90,54 @@ impl RawFetcher {
         Ok(langlinks)
     }
 
+    /// Resolves each requested title through MediaWiki normalization and
+    /// redirects to its canonical title.
+    ///
+    /// Missing pages keep their (normalized) requested title with
+    /// [`ResolvedTitle::missing`] set.
+    pub async fn fetch_resolved_titles(&self, page_titles: &[&str]) -> Result<Vec<ResolvedTitle>> {
+        let mut resolved = Vec::new();
+
+        for titles in page_titles.chunks(MAX_TITLES_PER_REQUEST) {
+            let formatted_titles = titles.join("|");
+
+            let response = self
+                .client
+                .get_value(&[
+                    ("action", "query"),
+                    ("titles", &formatted_titles),
+                    ("redirects", "1"),
+                    ("formatversion", "2"),
+                    ("format", "json"),
+                    ("origin", "*"),
+                ])
+                .await?;
+
+            resolved.extend(parse_resolved_titles(&response, titles)?);
+        }
+
+        Ok(resolved)
+    }
+
+    /// Fetches each requested title resolved through redirects, translated
+    /// when possible: the Thai title of the resolved page if one exists,
+    /// otherwise its canonical title, otherwise the requested title.
+    ///
+    /// Titles are fetched in batches of [`MAX_TITLES_PER_REQUEST`]; the
+    /// returned map is keyed by the requested title as passed in.
+    pub async fn fetch_resolved_translated_titles(
+        &self,
+        page_titles: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let resolved = self.fetch_resolved_titles(page_titles).await?;
+        let langlinks = self.fetch_langlinks(page_titles).await?;
+        Ok(build_resolved_translated_titles(
+            page_titles,
+            &resolved,
+            &langlinks,
+        ))
+    }
+
     /// Fetches the wikitext of a page, following MediaWiki redirects.
     pub async fn fetch_wikitext(&self, page: &str) -> Result<String> {
         let response = self
@@ -109,6 +157,38 @@ impl RawFetcher {
             .ok_or_else(|| "MediaWiki response did not contain wikitext".to_string())?
             .to_string())
     }
+}
+
+/// Composes redirect resolution and Thai langlinks into a
+/// `requested title -> translated title` map: Thai title of the
+/// redirect-resolved page if present, else the resolved title itself.
+fn build_resolved_translated_titles(
+    requested: &[&str],
+    resolved: &[ResolvedTitle],
+    langlinks: &[LangLink],
+) -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap as StdHashMap;
+
+    let canonical_by_requested: StdHashMap<&str, &str> = resolved
+        .iter()
+        .map(|resolved| (resolved.requested_title.as_str(), resolved.title.as_str()))
+        .collect();
+    let thai_by_canonical: StdHashMap<&str, &str> = langlinks
+        .iter()
+        .map(|langlink| (langlink.page_title.as_str(), langlink.title.as_str()))
+        .collect();
+
+    requested
+        .iter()
+        .map(|title| {
+            let canonical = canonical_by_requested.get(title).copied().unwrap_or(title);
+            let translated_title = thai_by_canonical
+                .get(canonical)
+                .copied()
+                .unwrap_or(canonical);
+            ((*title).to_string(), translated_title.to_string())
+        })
+        .collect()
 }
 
 fn parse_links(response: &Value) -> Result<Vec<Link>> {
@@ -186,6 +266,75 @@ pub struct Link {
     pub exists: bool,
 }
 
+/// Applies MediaWiki `normalized`/`redirects` mappings from a query response
+/// to each requested title, marking titles whose page is missing.
+fn parse_resolved_titles(response: &Value, requested: &[&str]) -> Result<Vec<ResolvedTitle>> {
+    use std::collections::HashMap as StdHashMap;
+
+    let query = &response["query"];
+    let pages = query["pages"]
+        .as_array()
+        .ok_or_else(|| "MediaWiki response did not contain a pages array".to_string())?;
+
+    let mut chain: StdHashMap<String, String> = StdHashMap::new();
+    for key in ["normalized", "redirects"] {
+        if let Some(entries) = query[key].as_array() {
+            for entry in entries {
+                if let (Some(from), Some(to)) = (entry["from"].as_str(), entry["to"].as_str()) {
+                    chain.insert(from.to_string(), to.to_string());
+                }
+            }
+        }
+    }
+
+    let missing_by_title: StdHashMap<&str, bool> = pages
+        .iter()
+        .filter_map(|page| page["title"].as_str())
+        .map(|title| {
+            let page = pages
+                .iter()
+                .find(|page| page["title"].as_str() == Some(title))
+                .expect("title came from a page in this response");
+            (title, page.get("missing").is_some())
+        })
+        .collect();
+
+    Ok(requested
+        .iter()
+        .map(|title| {
+            let mut resolved_title = (*title).to_string();
+            // Bounded walk: redirect chains terminate at a canonical page,
+            // but never loop forever on a malformed response.
+            for _ in 0..32 {
+                match chain.get(&resolved_title) {
+                    Some(next) => resolved_title = next.clone(),
+                    None => break,
+                }
+            }
+            let missing = missing_by_title
+                .get(resolved_title.as_str())
+                .copied()
+                .unwrap_or(true);
+            ResolvedTitle {
+                requested_title: (*title).to_string(),
+                title: resolved_title,
+                missing,
+            }
+        })
+        .collect())
+}
+
+/// A requested title after MediaWiki normalization and redirect resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedTitle {
+    /// The title as requested.
+    pub requested_title: String,
+    /// The canonical title the request resolved to.
+    pub title: String,
+    /// Whether no page exists at the resolved title.
+    pub missing: bool,
+}
+
 /// A page's link to its corresponding page in another language.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LangLink {
@@ -199,7 +348,10 @@ pub struct LangLink {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_langlinks, parse_links, RawFetcher};
+    use super::{
+        build_resolved_translated_titles, parse_langlinks, parse_links, parse_resolved_titles,
+        LangLink, RawFetcher, ResolvedTitle,
+    };
     use crate::wiki::client::wikipedia_client;
     use serde_json::json;
 
@@ -375,6 +527,83 @@ mod tests {
         assert!(langlinks
             .iter()
             .any(|link| { link.page_title == "English language" && link.lang == "fr" }));
+    }
+
+    #[test]
+    fn parse_resolved_titles_follows_redirects_to_the_canonical_title() {
+        let response = json!({
+            "query": {
+                "redirects": [{ "from": "Hello world", "to": "Hello, world" }],
+                "pages": [{ "title": "Hello, world" }]
+            }
+        });
+
+        assert_eq!(
+            parse_resolved_titles(&response, &["Hello world"]).unwrap(),
+            vec![ResolvedTitle {
+                requested_title: "Hello world".to_string(),
+                title: "Hello, world".to_string(),
+                missing: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_resolved_titles_marks_missing_pages() {
+        let response = json!({
+            "query": {
+                "pages": [{ "title": "No such page", "missing": "" }]
+            }
+        });
+
+        assert_eq!(
+            parse_resolved_titles(&response, &["No such page"]).unwrap(),
+            vec![ResolvedTitle {
+                requested_title: "No such page".to_string(),
+                title: "No such page".to_string(),
+                missing: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn build_resolved_translated_titles_prefers_thai_of_the_redirected_page() {
+        // "Hello world" has no Thai langlink of its own; it redirects to
+        // "Hello, world", which does.
+        let resolved = vec![ResolvedTitle {
+            requested_title: "Hello world".to_string(),
+            title: "Hello, world".to_string(),
+            missing: false,
+        }];
+        let langlinks = vec![LangLink {
+            page_title: "Hello, world".to_string(),
+            title: "สวัสดีโลก".to_string(),
+            lang: "th".to_string(),
+        }];
+
+        let translated_titles =
+            build_resolved_translated_titles(&["Hello world"], &resolved, &langlinks);
+
+        assert_eq!(
+            translated_titles.get("Hello world").map(String::as_str),
+            Some("สวัสดีโลก")
+        );
+    }
+
+    #[test]
+    fn build_resolved_translated_titles_falls_back_to_the_canonical_title_without_thai() {
+        let resolved = vec![ResolvedTitle {
+            requested_title: "Hello world".to_string(),
+            title: "Hello, world".to_string(),
+            missing: false,
+        }];
+
+        let translated_titles = build_resolved_translated_titles(&["Hello world"], &resolved, &[]);
+
+        assert_eq!(
+            translated_titles.get("Hello world").map(String::as_str),
+            Some("Hello, world")
+        );
     }
 
     #[tokio::test]

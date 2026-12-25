@@ -6,6 +6,9 @@ nowrap
 small
 smaller
 smallcaps
+center
+left
+right
 sc
 convert
 lang-*
@@ -14,4 +17,14 @@ korean
 nihongo
 transliteration
 *list*
-infobox*`;
+hlist
+infobox*
+Speciesbox
+multiple image
+Plainlist
+ublist
+Automatic taxobox
+Countytabletop
+Countyrow
+short description
+stack`;
