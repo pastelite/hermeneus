@@ -141,12 +141,12 @@ mod tests {
     #[tokio::test]
     async fn default_pipeline_round_trips_file_inside_template() {
         let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
-        let wikitext = "{{Infobox|image=[[File:Example.jpg|thumb|left|Caption]]}}";
+        let wikitext = "{{Infobox\n| image = [[File:Example.jpg|thumb|left|Caption]]\n}}";
         let (stubbed, stub_data) = pipeline.stub(wikitext).await;
 
         assert_eq!(
             stubbed,
-            "<Infobox><params key=\"image\"><file name=\"File:Example.jpg\" options=\"thumb|left\">Caption</file></params></Infobox>"
+            "<template-m name=\"Infobox\"><params key=\"image\"><file name=\"File:Example.jpg\" options=\"thumb|left\">Caption</file></params></template-m>"
         );
         assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
     }

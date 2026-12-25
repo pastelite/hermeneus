@@ -28,6 +28,8 @@ pub const TEMPLATE_WHITELIST: &[&str] = &[
     "nihongo",
     "transliteration",
     "infobox*", // test might not work well but let's try
+    "Speciesbox",
+    "Automatic taxobox",
 ];
 
 /// Converts MediaWiki templates to XML-like placeholders and back.
@@ -156,7 +158,7 @@ fn parse_template_whitelist(
     table: &mut HashMap<String, String>,
     template_counts: &mut HashMap<String, usize>,
 ) -> String {
-    let is_multiline = template.contains('\n') || template.contains('\r');
+    let source_is_multiline = template.contains('\n') || template.contains('\r');
     let mut template = template.to_string();
     let template_name = match template.find('|') {
         Some(num) => {
@@ -172,6 +174,8 @@ fn parse_template_whitelist(
     }
     .trim()
     .to_string();
+    let always_multiline = is_always_multiline_template(&template_name);
+    let is_multiline = always_multiline || source_is_multiline;
 
     // let mut params: IndexMap<String, String> = IndexMap::new();
     let mut params: Vec<(String, String)> = Vec::new();
@@ -258,7 +262,7 @@ fn parse_template_whitelist(
     // before children, which would reorder params around the wrapper's `name`.
     // a multiline template (an infobox, usually) uses `<template-m>` so restub
     // writes it back one parameter per line instead of one unreadable line.
-    let can_be_tag = is_valid_xml_name(&template_name);
+    let can_be_tag = is_valid_xml_name(&template_name) && !always_multiline;
     let mut attrs = String::new();
     let mut params_xml = String::new();
     for (key, value) in params {
@@ -827,6 +831,22 @@ fn is_multiline_template_tag(name: &str) -> bool {
     name == "template-m"
 }
 
+/// Templates conventionally written one parameter per line, even when the
+/// source happens to be on a single line. They always use `<template-m>` so
+/// restub writes them back multiline.
+const ALWAYS_MULTILINE_TEMPLATES: &[&str] = &["infobox*", "Speciesbox", "Automatic taxobox"];
+
+fn is_always_multiline_template(name: &str) -> bool {
+    let normalized = name
+        .strip_prefix("Template:")
+        .or_else(|| name.strip_prefix("template:"))
+        .unwrap_or(name)
+        .trim();
+    ALWAYS_MULTILINE_TEMPLATES
+        .iter()
+        .any(|pattern| template_name_matches(pattern, normalized))
+}
+
 /// Widest direct parameter key inside a `<template-m>` body.
 ///
 /// The body is everything after the opening `<template-m ...>` tag, so the
@@ -1197,12 +1217,24 @@ mod tests {
 
     #[test]
     fn single_line_whitelisted_templates_stay_compact() {
+        let wikitext = "{{multiple image|image1=A.jpg|image2=B.jpg}}";
+        let (xml, _, restored) = round_trip(wikitext, &["multiple image"]);
+
+        assert!(xml.starts_with("<template name=\"multiple image\">"));
+        assert!(!xml.contains("<template-m"));
+        assert_eq!(restored, wikitext);
+    }
+
+    #[test]
+    fn single_line_infobox_is_always_multiline() {
         let wikitext = "{{Infobox food|name=Kimchi|image=Various kimchi.jpg}}";
         let (xml, _, restored) = round_trip(wikitext, &["infobox*"]);
 
-        assert!(xml.starts_with("<template name=\"Infobox food\">"));
-        assert!(!xml.contains("<template-m"));
-        assert_eq!(restored, wikitext);
+        assert!(xml.starts_with("<template-m name=\"Infobox food\">"));
+        assert_eq!(
+            restored,
+            "{{Infobox food\n| name  = Kimchi\n| image = Various kimchi.jpg\n}}"
+        );
     }
 
     #[test]
@@ -1217,6 +1249,43 @@ mod tests {
     }
 
     #[test]
+    fn taxobox_templates_are_always_multiline() {
+        let whitelist = ["Speciesbox", "Automatic taxobox"];
+
+        let wikitext = "{{Speciesbox|genus=Foo|species=Bar}}";
+        let (xml, _, restored) = round_trip(wikitext, &whitelist);
+        assert_eq!(
+            xml,
+            "<template-m name=\"Speciesbox\"><params key=\"genus\">Foo</params><params key=\"species\">Bar</params></template-m>"
+        );
+        assert_eq!(
+            restored,
+            "{{Speciesbox\n| genus   = Foo\n| species = Bar\n}}"
+        );
+
+        let wikitext = "{{Automatic taxobox|taxon=Foo|authority=Bar}}";
+        let (xml, _, restored) = round_trip(wikitext, &whitelist);
+        assert_eq!(
+            xml,
+            "<template-m name=\"Automatic taxobox\"><params key=\"taxon\">Foo</params><params key=\"authority\">Bar</params></template-m>"
+        );
+        assert_eq!(
+            restored,
+            "{{Automatic taxobox\n| taxon     = Foo\n| authority = Bar\n}}"
+        );
+
+        // the fallback whitelist keeps them inline like the web default does
+        for wikitext in [
+            "{{Speciesbox|genus=Foo}}",
+            "{{Automatic taxobox|taxon=Foo}}",
+        ] {
+            let (xml, table) = stub_template_with_whitelist_xml(wikitext, TEMPLATE_WHITELIST);
+            assert!(xml.starts_with("<template-m name="));
+            assert!(table.is_empty());
+        }
+    }
+
+    #[test]
     fn restub_leaves_unknown_saved_templates_as_xml() {
         let xml = "Before <template-s name=\"Unknown#1\"/> after";
         let restored = restub_template_with_whitelist_xml(xml, &HashMap::new(), &[]);
@@ -1226,12 +1295,12 @@ mod tests {
 
     #[test]
     fn whitelisted_template_names_with_spaces_stay_inline_in_a_template_wrapper() {
-        let wikitext = "{{Infobox Korean name/auto|hangul=김치}}";
-        let (xml, table, restored) = round_trip(wikitext, &["infobox*"]);
+        let wikitext = "{{Some template/auto|hangul=김치}}";
+        let (xml, table, restored) = round_trip(wikitext, &["some template*"]);
 
         assert_eq!(
             xml,
-            "<template name=\"Infobox Korean name/auto\"><params key=\"hangul\">김치</params></template>"
+            "<template name=\"Some template/auto\"><params key=\"hangul\">김치</params></template>"
         );
         assert!(table.is_empty());
         assert_eq!(restored, wikitext);
@@ -1244,10 +1313,13 @@ mod tests {
 
         assert_eq!(
             xml,
-            "<template name=\"Infobox food\"><params key=\"name\">Kimchi</params><params key=\"image\">Various kimchi.jpg</params></template>"
+            "<template-m name=\"Infobox food\"><params key=\"name\">Kimchi</params><params key=\"image\">Various kimchi.jpg</params></template-m>"
         );
         assert!(table.is_empty());
-        assert_eq!(restored, wikitext);
+        assert_eq!(
+            restored,
+            "{{Infobox food\n| name  = Kimchi\n| image = Various kimchi.jpg\n}}"
+        );
     }
 
     #[test]
@@ -1257,9 +1329,12 @@ mod tests {
 
         assert_eq!(
             xml,
-            "<template name=\"Infobox food\"><params key=\"associated_cuisine\">[Korean](<Korean cuisine>)</params></template>"
+            "<template-m name=\"Infobox food\"><params key=\"associated_cuisine\">[Korean](<Korean cuisine>)</params></template-m>"
         );
-        assert_eq!(restored, wikitext);
+        assert_eq!(
+            restored,
+            "{{Infobox food\n| associated_cuisine = [Korean](<Korean cuisine>)\n}}"
+        );
     }
 
     #[test]
@@ -1267,7 +1342,7 @@ mod tests {
         let wikitext = "{{Infobox food}}";
         let (xml, _, restored) = round_trip(wikitext, &["infobox*"]);
 
-        assert_eq!(xml, "<template name=\"Infobox food\"/>");
+        assert_eq!(xml, "<template-m name=\"Infobox food\"/>");
         assert_eq!(restored, wikitext);
     }
 
