@@ -65,9 +65,8 @@ impl PipelineJob for TemplatePipelineJob {
     fn stub<'a>(
         &'a self,
         input: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>>
+    {
         Box::pin(async move {
             let whitelist: Vec<&str> = self.whitelist.iter().map(String::as_str).collect();
             stub_template_with_whitelist_xml(input, &whitelist)
@@ -198,6 +197,25 @@ fn parse_template_whitelist(
                     break;
                 }
             }
+        } else if template[cursor..].starts_with("<file")
+            && is_generated_tag_boundary(&template[cursor + "<file".len()..])
+        {
+            match generated_tag_end(&template[cursor..]) {
+                Some(end) => {
+                    current_buffer.push_str(&template[cursor..cursor + end]);
+                    cursor += end;
+                }
+                None => {
+                    current_buffer.push_str(&template[cursor..]);
+                    break;
+                }
+            }
+        } else if template[cursor..].starts_with("<category")
+            && is_generated_tag_boundary(&template[cursor + "<category".len()..])
+        {
+            let end = category_element_len(&template[cursor..]);
+            current_buffer.push_str(&template[cursor..cursor + end]);
+            cursor += end;
         } else if template[cursor..].starts_with('|') {
             match split_template_param(&current_buffer) {
                 Some((key, value)) => {
@@ -280,26 +298,72 @@ fn parse_template_whitelist(
 }
 
 /// Splits a template parameter at its top-level `=`, ignoring equals signs
-/// inside nested template invocations.
+/// inside nested templates or generated `<file>` tags.
 fn split_template_param(param: &str) -> Option<(&str, &str)> {
-    let mut depth = 0;
-    let mut chars = param.char_indices().peekable();
+    let mut depth = 0usize;
+    let mut index = 0;
 
-    while let Some((index, current)) = chars.next() {
-        let next_char = chars.peek().map(|(_, next)| *next);
-
-        if current == '{' && next_char == Some('{') {
-            chars.next();
+    while index < param.len() {
+        let rest = &param[index..];
+        if rest.starts_with("{{") {
             depth += 1;
-        } else if current == '}' && next_char == Some('}') {
-            chars.next();
-            depth -= 1;
-        } else if current == '=' && depth == 0 {
-            return Some((&param[..index], &param[index + 1..]));
+            index += 2;
+        } else if rest.starts_with("}}") {
+            depth = depth.saturating_sub(1);
+            index += 2;
+        } else if rest.starts_with("<file") && is_generated_tag_boundary(&rest["<file".len()..]) {
+            match generated_tag_end(rest) {
+                Some(end) => index += end,
+                None => index += "<file".len(),
+            }
+        } else if rest.starts_with("<category")
+            && is_generated_tag_boundary(&rest["<category".len()..])
+        {
+            index += category_element_len(rest);
+        } else {
+            let current = rest.chars().next().unwrap();
+            if current == '=' && depth == 0 {
+                return Some((&param[..index], &param[index + 1..]));
+            }
+            index += current.len_utf8();
         }
     }
 
     None
+}
+
+fn is_generated_tag_boundary(rest: &str) -> bool {
+    rest.starts_with(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+}
+
+/// Returns the byte length through the closing `>` of a generated `<file>` or
+/// `<category>` tag.
+fn generated_tag_end(tag: &str) -> Option<usize> {
+    let mut in_quotes = false;
+
+    for (index, ch) in tag.char_indices() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == '>' && !in_quotes {
+            return Some(index + 1);
+        }
+    }
+
+    None
+}
+
+/// Returns the byte length of a generated `<category>...</category>` element.
+fn category_element_len(tag: &str) -> usize {
+    let Some(open_end) = generated_tag_end(tag) else {
+        return "<category".len();
+    };
+    if tag[..open_end].trim_end().ends_with("/>") {
+        return open_end;
+    }
+    match tag[open_end..].find("</category>") {
+        Some(close_start) => open_end + close_start + "</category>".len(),
+        None => open_end,
+    }
 }
 
 fn render_nested_templates(
@@ -382,6 +446,8 @@ fn escape_xml_attribute(value: &str) -> String {
 /// valid XML name. Otherwise they are emitted as `<params>` elements.
 fn needs_params_element(key: &str, value: &str) -> bool {
     value.contains("{{")
+        || value.contains("<file")
+        || value.contains("<category")
         || !is_valid_xml_name(key)
         || value
             .chars()
@@ -622,6 +688,8 @@ fn escape_non_template_angle_brackets(xml: &str, whitelist: &[&str]) -> String {
                     || name == "template"
                     || is_multiline_template_tag(&name)
                     || name == "params"
+                    || name == "file"
+                    || name == "category"
                     || is_whitelisted_template(&name, whitelist));
 
             if is_our_tag {

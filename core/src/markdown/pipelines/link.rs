@@ -17,7 +17,8 @@ const PRESERVED_NAMESPACES: &[&str] = &["file", "image", "category"];
 /// parentheses, angle brackets, or backslashes in angle brackets. Restubbing
 /// restores Markdown links to `[[target|label]]` wikilinks, omitting the pipe
 /// label when it matches the target. The conversion is lossless, so no data
-/// needs to be saved. File, image, and category links are left as wikitext.
+/// needs to be saved. File, image, and category links are left as wikitext for
+/// their own pipeline jobs.
 ///
 /// With `replace_target` enabled (see [`LinkPipelineJob::with_replace_target`]),
 /// stubbing resolves each link target through the fetcher in one batched call
@@ -57,9 +58,8 @@ impl PipelineJob for LinkPipelineJob {
     fn stub<'a>(
         &'a self,
         input: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>>
+    {
         Box::pin(async move {
             let replacements = match &self.fetcher {
                 Some(fetcher) => {
@@ -116,8 +116,9 @@ fn is_preserved_namespace(target: &str) -> bool {
 
 /// Converts `[[target|label]]` wikilinks in `wikitext` to Markdown links.
 ///
-/// File, image, and category links are left as wikitext, and destinations
-/// containing spaces, parentheses, angle brackets, or backslashes are wrapped
+/// File, image, and category links are left as wikitext for their own jobs, and
+/// destinations containing spaces, parentheses, angle brackets, or backslashes
+/// are wrapped
 /// in angle brackets. Any target with an entry in `replacements` has its
 /// destination swapped for the resolved title, keeping its `#section` fragment.
 fn stub_links(wikitext: &str, replacements: &HashMap<String, String>) -> String {
@@ -202,7 +203,7 @@ fn markdown_link_destination(destination: &str, replacements: &HashMap<String, S
 fn restub_links(wikitext: &str) -> String {
     static LINK: OnceLock<Regex> = OnceLock::new();
     let link = LINK.get_or_init(|| {
-        Regex::new(r"\[(?P<label>[^\]]*)\]\((?:<(?P<angled>(?:\\.|[^>])*)>|(?P<plain>[^)]*))\)")
+        Regex::new(r"\[(?P<label>[^\[\]]*)\]\((?:<(?P<angled>(?:\\.|[^>])*)>|(?P<plain>[^)]*))\)")
             .expect("Markdown link regex is valid")
     });
 

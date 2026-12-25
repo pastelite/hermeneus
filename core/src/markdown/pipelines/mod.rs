@@ -1,12 +1,16 @@
 // This is some idea on how to make entire markdown system more understandable.
 // Basically a pipeline
 
+mod category;
+mod file;
 mod link;
 mod reference;
 mod runner;
 mod template;
 mod title;
 
+pub use category::CategoryPipelineJob;
+pub use file::FilePipelineJob;
 pub use link::LinkPipelineJob;
 pub use reference::ReferencePipelineJob;
 pub use runner::{

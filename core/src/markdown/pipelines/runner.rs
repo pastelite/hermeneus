@@ -2,8 +2,8 @@ use crate::error::Result;
 use crate::wiki::{wikipedia_client, RawFetcher};
 
 use super::{
-    LinkPipelineJob, Pipeline, ReferencePipelineJob, TemplatePipelineJob, TitlePipelineJob,
-    TEMPLATE_WHITELIST,
+    CategoryPipelineJob, FilePipelineJob, LinkPipelineJob, Pipeline, ReferencePipelineJob,
+    TemplatePipelineJob, TitlePipelineJob, TEMPLATE_WHITELIST,
 };
 
 /// The default pipeline: stub with [`Pipeline::stub`], restore with
@@ -11,7 +11,13 @@ use super::{
 ///
 /// Jobs run in this order when stubbing and in reverse order when restubbing:
 /// references, links (with target replacement enabled via an English Wikipedia
-/// fetcher), titles, and templates (using the fallback whitelist).
+/// fetcher), files, categories (with the same target replacement), titles, and
+/// templates (using the fallback whitelist).
+///
+/// Files run after links so links inside file captions are stubbed first, and
+/// restub before links so those caption links are restored back into wikitext.
+/// Categories run after files and before templates so category tags are
+/// preserved inside files and templates.
 pub async fn default_pipeline() -> Result<Pipeline> {
     default_pipeline_with_whitelist(TEMPLATE_WHITELIST).await
 }
@@ -19,22 +25,34 @@ pub async fn default_pipeline() -> Result<Pipeline> {
 /// Like [`default_pipeline`], but keeps templates matching `whitelist` inline.
 pub async fn default_pipeline_with_whitelist(whitelist: &[&str]) -> Result<Pipeline> {
     let client = wikipedia_client("en").await?;
-    Ok(pipeline_with_link_job(
-        LinkPipelineJob::with_replace_target(RawFetcher::new(client)),
+    let fetcher = RawFetcher::new(client);
+    Ok(pipeline_with_fetcher_jobs(
+        LinkPipelineJob::with_replace_target(fetcher.clone()),
+        CategoryPipelineJob::with_replace_target(fetcher),
         whitelist,
     ))
 }
 
-/// Builds the pipeline without a link fetcher, for callers that only need
+/// Builds the pipeline without a fetcher, for callers that only need
 /// stubbing without target replacement or restubbing.
 pub fn pipeline_without_fetcher_with_whitelist(whitelist: &[&str]) -> Pipeline {
-    pipeline_with_link_job(LinkPipelineJob::new(), whitelist)
+    pipeline_with_fetcher_jobs(
+        LinkPipelineJob::new(),
+        CategoryPipelineJob::new(),
+        whitelist,
+    )
 }
 
-fn pipeline_with_link_job(link_job: LinkPipelineJob, whitelist: &[&str]) -> Pipeline {
+fn pipeline_with_fetcher_jobs(
+    link_job: LinkPipelineJob,
+    category_job: CategoryPipelineJob,
+    whitelist: &[&str],
+) -> Pipeline {
     let mut pipeline = Pipeline::new_empty();
     pipeline.add_job(Box::new(ReferencePipelineJob::new()));
     pipeline.add_job(Box::new(link_job));
+    pipeline.add_job(Box::new(FilePipelineJob::new()));
+    pipeline.add_job(Box::new(category_job));
     pipeline.add_job(Box::new(TitlePipelineJob::new()));
     pipeline.add_job(Box::new(TemplatePipelineJob::new(whitelist)));
     pipeline
@@ -52,6 +70,85 @@ mod tests {
         assert!(stubbed.starts_with("[Hello]("));
         assert!(!stubbed.contains("Hello world"));
         assert!(stub_data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_stubs_files_after_links_in_captions() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "[[File:Example.jpg|thumb|See [[Target|Label]] and {{small|hello}}]]";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert!(stubbed.contains(
+            "<file name=\"File:Example.jpg\" options=\"thumb\">See [Label](Target) and <small p1=\"hello\"/></file>"
+        ));
+        assert!(stub_data.contains_key("files"));
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_resolves_thai_category_targets() {
+        let pipeline = default_pipeline().await.unwrap();
+        let (stubbed, _) = pipeline
+            .stub("[[Category:Science]] [[Category:Abc|linkincategory]]")
+            .await;
+
+        assert_eq!(
+            stubbed,
+            "<category>วิทยาศาสตร์</category> <category title=\"linkincategory\">Abc</category>"
+        );
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_stubs_categories_and_round_trips_them_inside_templates() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "Text [[Category:Science]]\n{{small|[[Category:Arts|sort]]}}";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert_eq!(
+            stubbed,
+            "Text <category>Science</category>\n<small><params key=\"p1\"><category title=\"sort\">Arts</category></params></small>"
+        );
+        assert!(!stub_data.contains_key("categories"));
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_round_trips_category_special_characters() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "[[Category:AT&T|a & \"b\" <c>]]";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert_eq!(
+            stubbed,
+            "<category title=\"a &amp; &quot;b&quot; &lt;c&gt;\">AT&T</category>"
+        );
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_stubs_categories_inside_file_captions() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "[[File:Example.jpg|thumb|Caption [[Category:Science]]]]";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert_eq!(
+            stubbed,
+            "<file name=\"File:Example.jpg\" options=\"thumb\">Caption <category>Science</category></file>"
+        );
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_round_trips_file_inside_template() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "{{Infobox|image=[[File:Example.jpg|thumb|left|Caption]]}}";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert_eq!(
+            stubbed,
+            "<Infobox><params key=\"image\"><file name=\"File:Example.jpg\" options=\"thumb|left\">Caption</file></params></Infobox>"
+        );
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
     }
 
     #[tokio::test]

@@ -19,8 +19,10 @@ Rules:
 - Tone: Strictly neutral and matter-of-fact. No praise, hype, or unverifiable claims.
 - Transliteration: Follow Royal Institute style. Put the original English name in parentheses after first mention.
 - Links: Keep \`[display](target)\` syntax and \`<...>\` around targets with spaces/parentheses. Use the \`<glossary>\` Thai target if listed; otherwise keep the target in English, transliterate the display text, and still write the visible \`(English)\` *outside and after* the link (the target is hidden, so do not skip it).
-- Special cases & templates: Keep scientific names, filenames, \`[[Category:...]]\`, and URLs unchanged; keep unlinked person names in English; for \`nihongo\`/\`korean\` templates missing \`p2\`/\`rr\`, transliterate the term and put the original romanization inside \`p2\`/\`rr\`.
+- Special cases & templates: Keep scientific names, filenames, and URLs unchanged; keep unlinked person names in English; for \`nihongo\`/\`korean\` templates missing \`p2\`/\`rr\`, transliterate the term and put the original romanization inside \`p2\`/\`rr\`.
 - Templates & refs: Copy \`<template-s .../>\` and \`[^ref]\` untouched. For \`<template>\`, \`<template-m>\`, and inline tags like \`<small>\`, keep tag names, \`name="..."\`, attribute names, \`<params>\` structure, and line breaks exactly—only translate human text inside values/params.
+- Files: For \`<file name="File:..." options="..." alt="...">caption</file>\`, keep the tag name, \`name\`, \`options\`, and all markup unchanged. Translate only the caption text and the \`alt\` text. Keep self-closing \`<file .../>\` unchanged.
+- Categories: Copy \`<category>...</category>\` and \`<category title="...">...</category>\` unchanged, including the category name and \`title\` attribute. The category name is already resolved to Thai when available.
 - Accuracy: Keep all facts, numbers, proper nouns, and wiki markup intact.
 - External links: this section should be translate as แหล่งข้อมูลอื่น, and in case of article name put the original article in a bracket after translate it. and in this section keep person name/institution name/some name with no obvious word in Thai, keep it in English.
 - Fixing: if you output and then realize it's not sound natural, you can attach "🛠️: The fix of previous sentence"

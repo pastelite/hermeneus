@@ -26,9 +26,8 @@ impl PipelineJob for TitlePipelineJob {
     fn stub<'a>(
         &'a self,
         input: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>>
+    {
         Box::pin(async move { (stub_title(input), HashMap::new()) })
     }
 

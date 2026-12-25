@@ -11,6 +11,14 @@ pub struct RawFetcher {
     client: MWClient,
 }
 
+impl Clone for RawFetcher {
+    fn clone(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+        }
+    }
+}
+
 impl RawFetcher {
     /// Creates a raw fetcher from an existing MediaWiki client.
     pub fn new(client: MWClient) -> Self {
