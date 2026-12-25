@@ -1,10 +1,8 @@
 mod pipelines;
-mod restub;
-mod stub;
 mod stubbed_page;
-mod template_new;
 
-pub use stub::TEMPLATE_WHITELIST;
+pub use pipelines::TEMPLATE_WHITELIST;
+pub(crate) use pipelines::{pipeline_without_fetcher_with_whitelist, Pipeline, StubData};
 pub use stubbed_page::StubbedPage;
 
 /// Restores a [`StubbedPage`] to MediaWiki wikitext.

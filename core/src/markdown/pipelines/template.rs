@@ -3,6 +3,83 @@ use std::collections::HashMap;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
+use super::PipelineJob;
+
+/// Fallback whitelist for Rust callers and for pages saved before the
+/// whitelist was stored with the page.
+///
+/// **This is not the app's editable default.** The web UI uses the list in
+/// `apps/web/src/whitelist.ts` and passes it to
+/// `StubbedPage::from_wikitext_with_whitelist`. Edit that file to change what
+/// the app starts with; keep this list only for non-UI callers and old saved
+/// pages that predate the stored whitelist.
+pub const TEMPLATE_WHITELIST: &[&str] = &[
+    "big",
+    "lang",
+    "nowrap",
+    "small",
+    "smaller",
+    "smallcaps",
+    "sc",
+    "convert",
+    "lang-*",
+    "langx",
+    "korean",
+    "nihongo",
+    "transliteration",
+    "infobox*", // test might not work well but let's try
+];
+
+/// Converts MediaWiki templates to XML-like placeholders and back.
+///
+/// Whitelisted templates stay inline (as XML tags or `<template>` /
+/// `<template-m>` wrappers); other templates are replaced by
+/// `<template-s name="..."/>` tokens and saved in the job data.
+pub struct TemplatePipelineJob {
+    whitelist: Vec<String>,
+}
+
+impl TemplatePipelineJob {
+    /// Creates a job that keeps templates matching `whitelist` inline.
+    pub fn new(whitelist: &[&str]) -> Self {
+        Self {
+            whitelist: whitelist
+                .iter()
+                .map(|pattern| (*pattern).to_string())
+                .collect(),
+        }
+    }
+}
+
+impl Default for TemplatePipelineJob {
+    fn default() -> Self {
+        Self::new(TEMPLATE_WHITELIST)
+    }
+}
+
+impl PipelineJob for TemplatePipelineJob {
+    fn data_key(&self) -> &'static str {
+        "templates"
+    }
+
+    fn stub<'a>(
+        &'a self,
+        input: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>,
+    > {
+        Box::pin(async move {
+            let whitelist: Vec<&str> = self.whitelist.iter().map(String::as_str).collect();
+            stub_template_with_whitelist_xml(input, &whitelist)
+        })
+    }
+
+    fn restub(&self, input: &str, map: &HashMap<String, String>) -> String {
+        let whitelist: Vec<&str> = self.whitelist.iter().map(String::as_str).collect();
+        restub_template_with_whitelist_xml(input, map, &whitelist)
+    }
+}
+
 // Basically uhh, it seems that AI is much better with xml so here is just xml translation
 pub fn stub_template_with_whitelist_xml(
     wikitext: &str,
@@ -1180,5 +1257,22 @@ mod tests {
         assert!(template_name_matches("lang-*", "lang-en"));
         assert!(template_name_matches("lang-*", "Lang-de"));
         assert!(!template_name_matches("lang-*", "other-lang-en"));
+    }
+
+    #[tokio::test]
+    async fn job_round_trips_templates_with_custom_whitelist() {
+        let job = TemplatePipelineJob::new(&["small"]);
+        let wikitext = "{{small|hello}} {{Outer|name=Example}}";
+        let (stubbed, data) = job.stub(wikitext).await;
+
+        assert_eq!(
+            stubbed,
+            "<small p1=\"hello\"/> <template-s name=\"Outer#1\"/>"
+        );
+        assert_eq!(
+            data.get("Outer#1").map(String::as_str),
+            Some("Outer|name=Example")
+        );
+        assert_eq!(job.restub(&stubbed, &data), wikitext);
     }
 }

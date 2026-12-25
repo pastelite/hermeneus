@@ -40,10 +40,7 @@ impl StubbedPageFetcher {
         whitelist: &[&str],
     ) -> Result<StubbedPage> {
         let wikitext = self.raw_fetcher.fetch_wikitext(page).await?;
-        Ok(StubbedPage::from_wikitext_with_whitelist(
-            wikitext.as_str(),
-            whitelist,
-        ))
+        Ok(StubbedPage::from_wikitext_with_whitelist(wikitext.as_str(), whitelist).await)
     }
 }
 
@@ -80,6 +77,6 @@ mod tests {
             .unwrap();
 
         assert!(!page.stubbed.is_empty());
-        assert!(!page.template.is_empty() || !page.references.is_empty());
+        assert!(!page.stub_data.is_empty());
     }
 }

@@ -106,6 +106,8 @@ pub fn restub_page(stubbed_page_json: &str) -> std::result::Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::{fetch_page, restub_page_json, StubbedPage};
+    use crate::markdown::{pipeline_without_fetcher_with_whitelist, TEMPLATE_WHITELIST};
+    use std::collections::HashMap;
     use std::time::Duration;
 
     #[tokio::test]
@@ -132,7 +134,11 @@ mod tests {
 
     #[test]
     fn restub_page_json_restores_stubbed_wikitext() {
-        let page = StubbedPage::from("== Title ==");
+        let page = StubbedPage {
+            stubbed: "== Title ==".to_string(),
+            stub_data: HashMap::new(),
+            template_whitelist: Vec::new(),
+        };
         let json = page.to_json().unwrap();
 
         assert_eq!(restub_page_json(&json).unwrap(), "== Title ==");
@@ -143,7 +149,13 @@ mod tests {
         let client = crate::wiki::wikipedia_client("en").await.unwrap();
         let fetcher = crate::wiki::RawFetcher::new(client);
         let wikitext = fetcher.fetch_wikitext("Kimchi").await.unwrap();
-        let page = StubbedPage::from(wikitext.as_str());
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let page = StubbedPage::from_wikitext_with_pipeline(
+            wikitext.as_str(),
+            TEMPLATE_WHITELIST,
+            &pipeline,
+        )
+        .await;
         let restored = page.restub();
 
         // infoboxes have a space in their name, so they stay inline inside a
@@ -153,7 +165,7 @@ mod tests {
                 || page.stubbed.contains("<template-m name=\"Infobox food\"")
         );
         assert!(!page
-            .template
+            .stub_data
             .keys()
             .any(|key| key.starts_with("Infobox food#")));
         assert!(!restored.contains("<template"));

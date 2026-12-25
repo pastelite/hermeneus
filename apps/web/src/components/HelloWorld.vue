@@ -96,8 +96,7 @@ function translate_page() {
     linkTableRows.value = parsed.links || [];
 
     let rewrappedData = {
-      template: parsed.template,
-      references: parsed.references,
+      stub_data: parsed.stub_data,
       links: linkTableRows.value,
       template_whitelist: parsed.template_whitelist,
     };

@@ -16,7 +16,7 @@ const PRESERVED_NAMESPACES: &[&str] = &["file", "image", "category"];
 /// to `[target](target)`), wrapping destinations containing spaces,
 /// parentheses, angle brackets, or backslashes in angle brackets. Restubbing
 /// restores Markdown links to `[[target|label]]` wikilinks, omitting the pipe
-/// label when it matches the target. The conversion is lossless, so no config
+/// label when it matches the target. The conversion is lossless, so no data
 /// needs to be saved. File, image, and category links are left as wikitext.
 ///
 /// With `replace_target` enabled (see [`LinkPipelineJob::with_replace_target`]),
@@ -50,11 +50,15 @@ impl Default for LinkPipelineJob {
 }
 
 impl PipelineJob for LinkPipelineJob {
+    fn data_key(&self) -> &'static str {
+        "links"
+    }
+
     fn stub<'a>(
         &'a self,
         input: &'a str,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + Send + 'a>,
+        Box<dyn std::future::Future<Output = (String, HashMap<String, String>)> + 'a>,
     > {
         Box::pin(async move {
             let replacements = match &self.fetcher {
@@ -360,14 +364,14 @@ mod tests {
     #[tokio::test]
     async fn job_round_trips_wikilinks_through_markdown_links() {
         let job = LinkPipelineJob::new();
-        let (stubbed, config) = job.stub("[[Target|Label]] [[Plain]] [[Some page]]").await;
+        let (stubbed, data) = job.stub("[[Target|Label]] [[Plain]] [[Some page]]").await;
         assert_eq!(
             stubbed,
             "[Label](Target) [Plain](Plain) [Some page](<Some page>)"
         );
-        assert!(config.is_empty());
+        assert!(data.is_empty());
         assert_eq!(
-            job.restub(&stubbed, &config),
+            job.restub(&stubbed, &data),
             "[[Target|Label]] [[Plain]] [[Some page]]"
         );
     }
