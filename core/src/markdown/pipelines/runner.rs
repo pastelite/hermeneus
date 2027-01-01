@@ -152,6 +152,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_pipeline_round_trips_file_with_wikitable_caption_and_legend() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(TEMPLATE_WHITELIST);
+        let wikitext = "[[File:Koppen subarctic world map 1991-2020 -3C borderless.png|thumb|right|upright=1.8|''ภูมิอากาศแบบกึ่งอาร์กติก'' ทั่วโลกในช่วง ค.ศ. 1991–2020 โดยใช้เกณฑ์อุณหภูมิเดือนที่หนาวที่สุด {{cvt|-3|C|F}}\n{|\n|- valign=top\n|| {{legend|#4a7ebb|Dsc}}\n{{legend|#7fb0d8|Dsd}}\n|width=5|\n|| {{legend|#0077ff|Dwc}}\n|}\n]]";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert!(stubbed.starts_with(
+            "<file name=\"File:Koppen subarctic world map 1991-2020 -3C borderless.png\" options=\"thumb|right|upright=1.8\">"
+        ));
+        assert!(stubbed.contains("<cvt p1=\"-3\" p2=\"C\" p3=\"F\"/>"));
+        assert!(stubbed.contains("<legend p1=\"#4a7ebb\" p2=\"Dsc\"/>"));
+        assert!(stubbed.contains("|width=5|"));
+        assert!(!stubbed.contains("options=\"thumb|right|upright=1.8|"));
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_round_trips_file_with_wikitable_caption_inside_template() {
+        let pipeline = pipeline_without_fetcher_with_whitelist(&["infobox*", "legend"]);
+        let wikitext = "{{Infobox\n| image = [[File:Example.jpg|thumb|right|upright=1.8|Caption {{legend|#fff|A}}\n{|\n|- valign=top\n|| {{legend|#000|B}}\n|width=5|\n|}\n]]\n}}";
+        let (stubbed, stub_data) = pipeline.stub(wikitext).await;
+
+        assert!(stubbed.contains(
+            "<params key=\"image\"><file name=\"File:Example.jpg\" options=\"thumb|right|upright=1.8\">"
+        ));
+        assert!(stubbed.contains("<legend p1=\"#fff\" p2=\"A\"/>"));
+        assert!(stubbed.contains("<legend p1=\"#000\" p2=\"B\"/>"));
+        assert!(!stubbed.contains("options=\"thumb|right|upright=1.8|"));
+        assert_eq!(pipeline.restub(&stubbed, &stub_data), wikitext);
+    }
+
+    #[tokio::test]
     async fn default_pipeline_round_trips_references_titles_and_templates() {
         let pipeline = default_pipeline().await.unwrap();
         let wikitext =

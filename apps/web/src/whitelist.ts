@@ -19,6 +19,7 @@ transliteration
 *list*
 hlist
 infobox*
+starbox*
 Speciesbox
 multiple image
 Plainlist
@@ -27,4 +28,7 @@ Automatic taxobox
 Countytabletop
 Countyrow
 short description
-stack`;
+stack
+legend
+annotated link
+cvt`;

@@ -153,6 +153,9 @@ fn render_file_stub(target: &str, raw_fields: Vec<&str>) -> (String, FileLayout)
         .map(|field| classify_field(field))
         .collect();
 
+    // MediaWiki uses the last non-empty field that is not a recognized option
+    // as the caption. Anything else (including unrecognized fields before the
+    // caption) is just an option.
     let caption_index = classes
         .iter()
         .rposition(|class| matches!(class, FieldClass::CaptionCandidate));
@@ -181,7 +184,10 @@ fn render_file_stub(target: &str, raw_fields: Vec<&str>) -> (String, FileLayout)
         match class {
             FieldClass::Raw => {
                 layout_fields.push(FileField::Raw((*raw).to_string()));
-                options.push(raw.trim().to_string());
+                let option = raw.trim();
+                if !option.is_empty() {
+                    options.push(option.to_string());
+                }
             }
             FieldClass::Alt => {
                 let (prefix, value, suffix) = split_alt_field(raw);
@@ -337,6 +343,7 @@ fn split_top_level_fields(text: &str) -> Vec<&str> {
     let mut index = 0;
     let mut bracket_depth = 0usize;
     let mut brace_depth = 0usize;
+    let mut table_depth = 0usize;
 
     while index < text.len() {
         let rest = &text[index..];
@@ -352,9 +359,19 @@ fn split_top_level_fields(text: &str) -> Vec<&str> {
         } else if rest.starts_with("}}") && brace_depth > 0 {
             brace_depth -= 1;
             index += 2;
+        } else if rest.starts_with("{|") && bracket_depth == 0 && brace_depth == 0 {
+            table_depth += 1;
+            index += 2;
+        } else if rest.starts_with("|}")
+            && table_depth > 0
+            && bracket_depth == 0
+            && brace_depth == 0
+        {
+            table_depth -= 1;
+            index += 2;
         } else {
             let ch = rest.chars().next().unwrap();
-            if ch == '|' && bracket_depth == 0 && brace_depth == 0 {
+            if ch == '|' && bracket_depth == 0 && brace_depth == 0 && table_depth == 0 {
                 fields.push(&text[start..index]);
                 start = index + 1;
             }
@@ -368,6 +385,9 @@ fn split_top_level_fields(text: &str) -> Vec<&str> {
 
 fn classify_field(field: &str) -> FieldClass {
     let trimmed = field.trim();
+    if trimmed.is_empty() {
+        return FieldClass::Raw;
+    }
 
     if let Some((key, _value)) = trimmed.split_once('=') {
         let key = key.trim();
@@ -633,6 +653,35 @@ mod tests {
         assert_eq!(
             stubbed,
             "<file name=\"File:Example.jpg\" options=\"thumb\">A [[Target|Label]] and {{small|text|more}}</file>"
+        );
+        assert_eq!(restub_files(&stubbed, &data), wikitext);
+    }
+
+    #[test]
+    fn caption_with_wikitable_pipes_keeps_the_whole_table_in_the_caption() {
+        let wikitext = "[[File:Koppen subarctic world map 1991-2020 -3C borderless.png|thumb|right|upright=1.8|''ภูมิอากาศแบบกึ่งอาร์กติก'' ทั่วโลกในช่วง ค.ศ. 1991–2020 โดยใช้เกณฑ์อุณหภูมิเดือนที่หนาวที่สุด {{cvt|-3|C|F}}\n{|\n|- valign=top\n|| {{legend|#4a7ebb|Dsc}}\n{{legend|#7fb0d8|Dsd}}\n|width=5|\n|| {{legend|#0077ff|Dwc}}\n|}\n]]";
+        let (stubbed, data) = stub_files(wikitext);
+
+        assert!(stubbed.starts_with(
+            "<file name=\"File:Koppen subarctic world map 1991-2020 -3C borderless.png\" options=\"thumb|right|upright=1.8\">"
+        ));
+        assert!(stubbed.contains("''ภูมิอากาศแบบกึ่งอาร์กติก''"));
+        assert!(stubbed.contains("{{cvt|-3|C|F}}"));
+        assert!(stubbed.contains("{{legend|#4a7ebb|Dsc}}"));
+        assert!(stubbed.contains("|width=5|"));
+        assert!(stubbed.ends_with("|}</file>"));
+        assert!(!stubbed.contains("options=\"thumb|right|upright=1.8|''"));
+        assert_eq!(restub_files(&stubbed, &data), wikitext);
+    }
+
+    #[test]
+    fn empty_trailing_field_does_not_replace_the_caption() {
+        let wikitext = "[[File:Example.jpg|thumb|A caption|]]";
+        let (stubbed, data) = stub_files(wikitext);
+
+        assert_eq!(
+            stubbed,
+            "<file name=\"File:Example.jpg\" options=\"thumb\">A caption</file>"
         );
         assert_eq!(restub_files(&stubbed, &data), wikitext);
     }

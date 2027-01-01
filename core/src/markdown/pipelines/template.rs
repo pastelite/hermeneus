@@ -20,6 +20,9 @@ pub const TEMPLATE_WHITELIST: &[&str] = &[
     "small",
     "smaller",
     "smallcaps",
+    "center",
+    "left",
+    "right",
     "sc",
     "convert",
     "lang-*",
@@ -27,9 +30,22 @@ pub const TEMPLATE_WHITELIST: &[&str] = &[
     "korean",
     "nihongo",
     "transliteration",
-    "infobox*", // test might not work well but let's try
+    "*list*",
+    "hlist",
+    "infobox*",
+    "starbox*",
     "Speciesbox",
+    "multiple image",
+    "Plainlist",
+    "ublist",
     "Automatic taxobox",
+    "Countytabletop",
+    "Countyrow",
+    "short description",
+    "stack",
+    "legend",
+    "annotated link",
+    "cvt",
 ];
 
 /// Converts MediaWiki templates to XML-like placeholders and back.
@@ -204,15 +220,13 @@ fn parse_template_whitelist(
         } else if template[cursor..].starts_with("<file")
             && is_generated_tag_boundary(&template[cursor + "<file".len()..])
         {
-            match generated_tag_end(&template[cursor..]) {
-                Some(end) => {
-                    current_buffer.push_str(&template[cursor..cursor + end]);
-                    cursor += end;
-                }
-                None => {
-                    current_buffer.push_str(&template[cursor..]);
-                    break;
-                }
+            if generated_tag_end(&template[cursor..]).is_some() {
+                let end = file_element_len(&template[cursor..]);
+                current_buffer.push_str(&template[cursor..cursor + end]);
+                cursor += end;
+            } else {
+                current_buffer.push_str(&template[cursor..]);
+                break;
             }
         } else if template[cursor..].starts_with("<category")
             && is_generated_tag_boundary(&template[cursor + "<category".len()..])
@@ -316,9 +330,10 @@ fn split_template_param(param: &str) -> Option<(&str, &str)> {
             depth = depth.saturating_sub(1);
             index += 2;
         } else if rest.starts_with("<file") && is_generated_tag_boundary(&rest["<file".len()..]) {
-            match generated_tag_end(rest) {
-                Some(end) => index += end,
-                None => index += "<file".len(),
+            if generated_tag_end(rest).is_some() {
+                index += file_element_len(rest);
+            } else {
+                index += "<file".len();
             }
         } else if rest.starts_with("<category")
             && is_generated_tag_boundary(&rest["<category".len()..])
@@ -354,6 +369,22 @@ fn generated_tag_end(tag: &str) -> Option<usize> {
     }
 
     None
+}
+
+/// Returns the byte length of a generated `<file>...</file>` element, including
+/// its caption. Captions can contain wikitable pipes, so the whole element has
+/// to be skipped instead of stopping after the opening tag.
+fn file_element_len(tag: &str) -> usize {
+    let Some(open_end) = generated_tag_end(tag) else {
+        return "<file".len();
+    };
+    if tag[..open_end].trim_end().ends_with("/>") {
+        return open_end;
+    }
+    match tag[open_end..].find("</file>") {
+        Some(close_start) => open_end + close_start + "</file>".len(),
+        None => open_end,
+    }
 }
 
 /// Returns the byte length of a generated `<category>...</category>` element.
@@ -834,7 +865,7 @@ fn is_multiline_template_tag(name: &str) -> bool {
 /// Templates conventionally written one parameter per line, even when the
 /// source happens to be on a single line. They always use `<template-m>` so
 /// restub writes them back multiline.
-const ALWAYS_MULTILINE_TEMPLATES: &[&str] = &["infobox*", "Speciesbox", "Automatic taxobox"];
+const ALWAYS_MULTILINE_TEMPLATES: &[&str] = &["infobox*", "starbox*", "Speciesbox", "Automatic taxobox"];
 
 fn is_always_multiline_template(name: &str) -> bool {
     let normalized = name
@@ -1283,6 +1314,27 @@ mod tests {
             assert!(xml.starts_with("<template-m name="));
             assert!(table.is_empty());
         }
+    }
+
+    #[test]
+    fn starbox_templates_are_always_multiline() {
+        let wikitext = "{{Starbox begin|name=Foo|image=Bar.jpg}}";
+        let (xml, table, restored) = round_trip(wikitext, &["starbox*"]);
+
+        assert_eq!(
+            xml,
+            "<template-m name=\"Starbox begin\"><params key=\"name\">Foo</params><params key=\"image\">Bar.jpg</params></template-m>"
+        );
+        assert!(table.is_empty());
+        assert_eq!(
+            restored,
+            "{{Starbox begin\n| name  = Foo\n| image = Bar.jpg\n}}"
+        );
+
+        let (xml, table) =
+            stub_template_with_whitelist_xml(wikitext, TEMPLATE_WHITELIST);
+        assert!(xml.starts_with("<template-m name=\"Starbox begin\">"));
+        assert!(table.is_empty());
     }
 
     #[test]
